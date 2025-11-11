@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Treevia 🌱</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.css"/>
+<style>
+    #map { height: 50vh; }
+    .leaflet-popup-content { font-weight: bold; color: green; }
+</style>
+</head>
+<body class="bg-gray-50">
+
+<div class="container mx-auto p-4">
+    <h1 class="text-3xl font-bold mb-4 text-center text-green-700">Treevia 🌱</h1>
+
+    <!-- Auth Section -->
+    <div id="authSection" class="max-w-md mx-auto bg-white p-4 rounded shadow">
+        <h2 class="text-xl font-semibold mb-2 text-gray-700">Login / Register</h2>
+        <input id="email" type="email" placeholder="Email" class="border p-2 w-full mb-2 rounded"/>
+        <input id="password" type="password" placeholder="Password" class="border p-2 w-full mb-2 rounded"/>
+        <div class="flex justify-between">
+            <button id="loginBtn" class="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded">Login</button>
+            <button id="registerBtn" class="bg-blue-500 hover:bg-blue-600 text-white px-4 py-2 rounded">Register</button>
+        </div>
+        <p id="authMsg" class="text-red-500 mt-2"></p>
+    </div>
+
+    <!-- App Section -->
+    <div id="appSection" class="hidden">
+        <button id="logoutBtn" class="bg-red-500 hover:bg-red-600 text-white px-4 py-2 rounded shadow mb-4">Logout</button>
+        <button id="tagTreeBtn" class="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded shadow mb-4">Tag My Tree</button>
+        <div id="map" class="rounded shadow mb-4"></div>
+
+        <h2 class="text-xl font-semibold mb-2 text-gray-700">My Planted Trees</h2>
+        <div class="overflow-x-auto">
+            <table id="treeTable" class="min-w-full bg-white rounded shadow">
+                <thead class="bg-green-200">
+                    <tr>
+                        <th class="px-4 py-2">Name</th>
+                        <th class="px-4 py-2">Date/Time</th>
+                        <th class="px-4 py-2">Latitude</th>
+                        <th class="px-4 py-2">Longitude</th>
+                        <th class="px-4 py-2">Action</th>
+                    </tr>
+                </thead>
+                <tbody class="text-gray-700"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.js"></script>
+
+<!-- Firebase SDKs -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+
+<script>
+// Firebase config
+const firebaseConfig = {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+    projectId: "YOUR_PROJECT_ID",
+    storageBucket: "YOUR_PROJECT_ID.appspot.com",
+    messagingSenderId: "YOUR_SENDER_ID",
+    appId: "YOUR_APP_ID"
+};
+
+// Initialize Firebase
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+let currentUser = null;
+let map, treeIcon, markers = [], routingControl;
+
+// --- Auth Logic ---
+const authSection = document.getElementById("authSection");
+const appSection = document.getElementById("appSection");
+const authMsg = document.getElementById("authMsg");
+
+document.getElementById("loginBtn").addEventListener("click", () => {
+    const email = document.getElementById("email").value;
+    const password = document.getElementById("password").value;
+    auth.signInWithEmailAndPassword(email, password)
+        .then(userCredential => {
+            currentUser = userCredential.user;
+            showApp();
+        })
+        .catch(error => { authMsg.textContent = error.message; });
+});
+
+document.getElementById("registerBtn").addEventListener("click", () => {
+    const email = document.getElementById("email").value;
+    const password = document.getElementById("password").value;
+    auth.createUserWithEmailAndPassword(email, password)
+        .then(userCredential => {
+            currentUser = userCredential.user;
+            showApp();
+        })
+        .catch(error => { authMsg.textContent = error.message; });
+});
+
+document.getElementById("logoutBtn").addEventListener("click", () => {
+    auth.signOut().then(() => {
+        currentUser = null;
+        appSection.classList.add("hidden");
+        authSection.classList.remove("hidden");
+    });
+});
+
+function showApp() {
+    authSection.classList.add("hidden");
+    appSection.classList.remove("hidden");
+    initMap();
+    loadTrees();
+}
+
+// --- Map and Tree Logic ---
+function initMap() {
+    if (map) return;
+    map = L.map('map').setView([20.5937, 78.9629], 5);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    treeIcon = L.icon({
+        iconUrl: 'https://cdn-icons-png.flaticon.com/512/427/427735.png',
+        iconSize: [32,32],
+        iconAnchor: [16,32],
+        popupAnchor: [0,-32]
+    });
+}
+
+function loadTrees() {
+    markers.forEach(m => map.removeLayer(m));
+    markers = [];
+    const tbody = document.querySelector('#treeTable tbody');
+    tbody.innerHTML = '';
+
+    db.collection("trees").where("userId", "==", currentUser.uid)
+      .get()
+      .then(snapshot => {
+          snapshot.forEach(doc => {
+              const tree = doc.data();
+              const marker = L.marker([tree.lat, tree.lng], {icon: treeIcon})
+                              .addTo(map)
+                              .bindPopup(`${tree.name} 🌿`);
+              markers.push(marker);
+
+              const tr = document.createElement('tr');
+              tr.classList.add('hover:bg-green-50','border-b');
+              tr.innerHTML = `
+                  <td class="px-4 py-2">${tree.name}</td>
+                  <td class="px-4 py-2">${tree.datetime}</td>
+                  <td class="px-4 py-2">${tree.lat.toFixed(5)}</td>
+                  <td class="px-4 py-2">${tree.lng.toFixed(5)}</td>
+                  <td class="px-4 py-2">
+                      <button onclick="navigateToTree(${tree.lat}, ${tree.lng})" 
+                        class="bg-green-500 hover:bg-green-600 text-white px-2 py-1 rounded text-sm">Go</button>
+                  </td>
+              `;
+              tbody.appendChild(tr);
+
+              marker.on('click', () => navigateToTree(tree.lat, tree.lng));
+          });
+      });
+}
+
+document.getElementById("tagTreeBtn").addEventListener("click", () => {
+    if (!navigator.geolocation) return alert("Geolocation not supported.");
+    navigator.geolocation.getCurrentPosition(pos => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const name = prompt("Enter tree name/tag:", "Tree");
+        db.collection("trees").add({
+            userId: currentUser.uid,
+            name: name || "Tree",
+            datetime: new Date().toLocaleString(),
+            lat, lng
+        }).then(() => loadTrees());
+    }, () => alert("Unable to fetch location."));
+});
+
+function navigateToTree(lat, lng) {
+    if (!navigator.geolocation) return alert("Geolocation not supported.");
+    navigator.geolocation.getCurrentPosition(pos => {
+        const currentLat = pos.coords.latitude;
+        const currentLng = pos.coords.longitude;
+        if (routingControl) map.removeControl(routingControl);
+        routingControl = L.Routing.control({
+            waypoints: [
+                L.latLng(currentLat, currentLng),
+                L.latLng(lat, lng)
+            ],
+            routeWhileDragging: false
+        }).addTo(map);
+    });
+}
+
+// --- Auto-login check ---
+auth.onAuthStateChanged(user => {
+    if (user) {
+        currentUser = user;
+        showApp();
+    }
+});
+</script>
+
+</body>
+</html>
